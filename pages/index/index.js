@@ -497,5 +497,24 @@ Page({
     if (this.timeInterval) {
       clearInterval(this.timeInterval)
     }
-  }
+  },
+
+  // 分享给好友
+  onShareAppMessage() {
+    return {
+      title: '劳动时间记录小程序 - 记录工作时间',
+      path: '/pages/index/index',
+      imageUrl: '' // 可以设置分享图片，留空使用默认截图
+    }
+  },
+
+  // 分享到朋友圈
+  onShareTimeline() {
+    return {
+      title: '劳动时间记录小程序 - 记录工作时间',
+      imageUrl: '' // 可以设置分享图片，留空使用默认截图
+    }
+  },
+
+
 })

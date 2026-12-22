@@ -40,14 +40,14 @@
   <!-- 操作按钮区域 -->
   <view class="actions">
     <!-- 主工作打卡按钮（上班/下班） -->
-    <view class="oval-button {{workStatus === 'idle' || workStatus === 'break' || workStatus === 'main_working' ? '' : 'disabled'}}" 
-          bindtap="mainWorkClock">
+    <view class="oval-button {{workStatus === 'idle' || workStatus === 'break' || workStatus === 'main_working' ? '' : 'disabled'}}"
+          bindtap="{{workStatus === 'idle' || workStatus === 'break' || workStatus === 'main_working' ? 'mainWorkClock' : ''}}">
       <text class="button-text">{{workStatus === 'main_working' ? '下班打卡' : '上班打卡'}}</text>
     </view>
-    
+
     <!-- 加班打卡按钮（开始/结束） -->
-    <view class="oval-button {{workStatus === 'idle' || workStatus === 'break' || workStatus === 'overtime' ? '' : 'disabled'}}" 
-          bindtap="overtimeClock">
+    <view class="oval-button {{workStatus === 'idle' || workStatus === 'break' || workStatus === 'overtime' ? '' : 'disabled'}}"
+          bindtap="{{workStatus === 'idle' || workStatus === 'break' || workStatus === 'overtime' ? 'overtimeClock' : ''}}">
       <text class="button-text">{{workStatus === 'overtime' ? '结束加班' : '加班打卡'}}</text>
     </view>
   </view>

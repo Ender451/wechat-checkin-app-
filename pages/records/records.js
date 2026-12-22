@@ -172,14 +172,44 @@ Page({
       const BOM = '\uFEFF'
       const finalContent = BOM + csvContent
       
-      wx.setClipboardData({
-        data: finalContent,
+      // 写入本地文件并转发，避免剪贴板容量限制
+      const fs = wx.getFileSystemManager()
+      // 文件名不能包含 "/"，否则会被当作路径分隔符导致写入失败
+      const fileName = `劳动时间记录-${this.formatDate().replace(/\//g, '-')}.csv`
+      const filePath = `${wx.env.USER_DATA_PATH}/${fileName}`
+      
+      try {
+        fs.writeFileSync(filePath, finalContent, 'utf-8')
+      } catch (writeErr) {
+        console.error('写入CSV文件失败:', writeErr)
+        wx.showToast({
+          title: '文件生成失败',
+          icon: 'none'
+        })
+        return
+      }
+      
+      // 转发文件到聊天（需在点击手势中同步调用）
+      wx.shareFileMessage({
+        filePath: filePath,
+        fileName: fileName,
         success: () => {
-      wx.showModal({
-        title: 'CSV导出成功',
-        content: 'CSV数据已复制到剪贴板\n日期格式已包含年份（如：2024年12月9日）\n请粘贴到Excel、记事本或其他表格软件中\n建议保存为.csv文件',
-        showCancel: false
-      })
+          console.log('CSV文件转发成功，数据行数:', csvRows.length - 1)
+        },
+        fail: (shareErr) => {
+          console.log('转发文件失败:', shareErr)
+          wx.showModal({
+            title: '导出提示',
+            content: `已生成包含 ${records.length} 天记录的 CSV 文件。\n请在真机上点击「转发文件」保存（可发到文件传输助手，再用电脑 Excel 打开）。\n如当前环境不支持转发，可改用「从剪贴板导出」。`,
+            showCancel: true,
+            cancelText: '改用剪贴板',
+            confirmText: '知道了',
+            success: (modalRes) => {
+              if (modalRes.cancel) {
+                this.exportToClipboard(finalContent, records.length)
+              }
+            }
+          })
         }
       })
       
@@ -190,6 +220,26 @@ Page({
         icon: 'error'
       })
     }
+  },
+
+  // 兜底：导出到剪贴板（适合数据量较小的场景）
+  exportToClipboard(csvContent, recordCount) {
+    wx.setClipboardData({
+      data: csvContent,
+      success: () => {
+        wx.showModal({
+          title: 'CSV导出成功',
+          content: `已复制 ${recordCount} 天记录到剪贴板\n日期格式已包含年份（如：2024年12月9日）\n请粘贴到Excel、记事本或其他表格软件中\n建议保存为.csv文件`,
+          showCancel: false
+        })
+      },
+      fail: () => {
+        wx.showToast({
+          title: '复制失败',
+          icon: 'none'
+        })
+      }
+    })
   },
 
   // 格式化时长用于CSV
@@ -209,6 +259,73 @@ Page({
 
   // 导入数据（CSV格式）
   importData() {
+    wx.showActionSheet({
+      itemList: ['从聊天文件导入（推荐，支持大数据）', '从剪贴板粘贴导入'],
+      success: (res) => {
+        if (res.tapIndex === 0) {
+          this.importFromFile()
+        } else if (res.tapIndex === 1) {
+          this.importFromClipboard()
+        }
+      },
+      fail: (err) => {
+        // 用户取消选择，不做提示
+        if (err.errMsg && err.errMsg.indexOf('cancel') === -1) {
+          console.log('显示导入方式选择失败:', err)
+        }
+      }
+    })
+  },
+
+  // 从微信聊天记录中选择CSV文件导入
+  importFromFile() {
+    wx.chooseMessageFile({
+      count: 1,
+      type: 'file',
+      extension: ['csv', 'txt'],
+      success: (res) => {
+        const tempFile = res.tempFiles && res.tempFiles[0]
+        if (!tempFile) {
+          wx.showToast({
+            title: '未选择到文件',
+            icon: 'none'
+          })
+          return
+        }
+
+        const fs = wx.getFileSystemManager()
+        wx.showLoading({ title: '正在读取文件' })
+        fs.readFile({
+          filePath: tempFile.path,
+          encoding: 'utf-8',
+          success: (readRes) => {
+            wx.hideLoading()
+            this.processImportedCSV(readRes.data)
+          },
+          fail: (readErr) => {
+            wx.hideLoading()
+            console.error('读取文件失败:', readErr)
+            wx.showModal({
+              title: '文件读取失败',
+              content: '无法读取该文件，请确认文件编码为 UTF-8，或改用剪贴板导入',
+              showCancel: false
+            })
+          }
+        })
+      },
+      fail: (err) => {
+        if (err.errMsg && err.errMsg.indexOf('cancel') === -1) {
+          wx.showToast({
+            title: '选择文件失败',
+            icon: 'none'
+          })
+        }
+      }
+    })
+  },
+
+  // 从剪贴板导入（备选方式，适合数据量较小的场景）
+  importFromClipboard() {
     wx.showModal({
       title: '导入CSV数据',
       content: '请将CSV格式的打卡数据粘贴到剪贴板，然后点击确定\n注意：CSV格式应包含表头\n日期格式支持：2024年12月9日 或 12月9日',
@@ -216,39 +333,7 @@ Page({
         if (res.confirm) {
           wx.getClipboardData({
             success: (clipRes) => {
-              try {
-                // 基础格式校验
-                if (!clipRes.data || clipRes.data.trim() === '') {
-                  throw new Error('剪贴板数据为空')
-                }
-
-                const records = this.parseCSVData(clipRes.data)
-                
-                if (records.length === 0) {
-                  throw new Error('没有找到有效的打卡记录')
-                }
-
-                // 合并数据
-                const currentRecords = wx.getStorageSync('clockRecords') || []
-                const mergedRecords = this.mergeRecords(currentRecords, records)
-                
-                // 保存数据
-                wx.setStorageSync('clockRecords', mergedRecords)
-                this.loadRecords()
-
-                wx.showModal({
-                  title: 'CSV导入完成',
-                  content: `成功导入${records.length}条记录`,
-                  showCancel: false
-                })
-                
-              } catch (error) {
-                wx.showModal({
-                  title: 'CSV导入失败',
-                  content: error.message || 'CSV格式错误，请确保粘贴的是有效的CSV数据',
-                  showCancel: false
-                })
-              }
+              this.processImportedCSV(clipRes.data)
             },
             fail: () => {
               wx.showToast({
@@ -260,6 +345,43 @@ Page({
         }
       }
     })
+  },
+
+  // 处理导入的CSV内容（解析、合并、保存）
+  processImportedCSV(csvData) {
+    try {
+      // 基础格式校验
+      if (!csvData || csvData.trim() === '') {
+        throw new Error('导入数据为空')
+      }
+
+      const records = this.parseCSVData(csvData)
+
+      if (records.length === 0) {
+        throw new Error('没有找到有效的打卡记录')
+      }
+
+      // 合并数据
+      const currentRecords = wx.getStorageSync('clockRecords') || []
+      const mergedRecords = this.mergeRecords(currentRecords, records)
+
+      // 保存数据
+      wx.setStorageSync('clockRecords', mergedRecords)
+      this.loadRecords()
+
+      wx.showModal({
+        title: 'CSV导入完成',
+        content: `成功导入${records.length}条记录`,
+        showCancel: false
+      })
+
+    } catch (error) {
+      wx.showModal({
+        title: 'CSV导入失败',
+        content: error.message || 'CSV格式错误，请检查文件内容是否为有效的CSV数据',
+        showCancel: false
+      })
+    }
   },
 
   // 解析CSV数据
@@ -383,6 +505,12 @@ Page({
         const currentYear = new Date().getFullYear()
         const monthDay = dateStr.replace(/月|日/g, match => match === '月' ? '/' : '')
         date = currentYear + '/' + monthDay
+      }
+      
+      // 统一补零为 YYYY/MM/DD，与 formatDate() 及页面查询使用的格式保持一致
+      const dateParts = date.split('/')
+      if (dateParts.length === 3) {
+        date = `${dateParts[0]}/${dateParts[1].padStart(2, '0')}/${dateParts[2].padStart(2, '0')}`
       }
       
       // 解析时段类型

@@ -179,9 +179,12 @@
   align-items: center;
   justify-content: center;
   box-shadow: 0 2px 8px rgba(26, 173, 25, 0.3);
-  transition: all 0.2s ease;
+  transition: all 0.1s ease;
   cursor: pointer;
   flex-shrink: 0;
+  -webkit-tap-highlight-color: transparent; /* 移除默认点击高亮 */
+  user-select: none; /* 防止长按选中文本 */
+  outline: none; /* 移除焦点边框 */
 }
 
 .oval-button:active {
@@ -198,7 +201,7 @@
 
 .oval-button.disabled:active {
   background-color: #d0d0d0;
-  transform: scale(0.98);
+  transform: none; /* 禁用状态下不缩放 */
 }
 
 .button-text {
@@ -273,3 +276,4 @@
   font-weight: 500;
   font-family: 'Courier New', monospace;
 }
+
