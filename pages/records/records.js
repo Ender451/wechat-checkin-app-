@@ -173,41 +173,68 @@ Page({
       const finalContent = BOM + csvContent
       
       // 写入本地文件并转发，避免剪贴板容量限制
-      const fs = wx.getFileSystemManager()
-      // 文件名不能包含 "/"，否则会被当作路径分隔符导致写入失败
-      const fileName = `劳动时间记录-${this.formatDate().replace(/\//g, '-')}.csv`
-      const filePath = `${wx.env.USER_DATA_PATH}/${fileName}`
-      
+      let fileInfo
       try {
-        fs.writeFileSync(filePath, finalContent, 'utf-8')
+        fileInfo = this.writeCsvFile(finalContent)
       } catch (writeErr) {
         console.error('写入CSV文件失败:', writeErr)
-        wx.showToast({
+        const reason = (writeErr && (writeErr.errMsg || writeErr.message)) || '未知原因'
+        const isQuota = /storage limit|maximum size/i.test(reason)
+        const tip = isQuota
+          ? '本地文件存储空间已满，请清理小程序本地文件后重试（开发者工具可在「详情 → 存储 / usr 目录」清理）。'
+          : `无法写入本地文件：${reason}`
+        wx.showModal({
           title: '文件生成失败',
-          icon: 'none'
+          content: `${tip}\n可改用剪贴板导出（数据量较大时可能被截断）`,
+          showCancel: true,
+          cancelText: '改用剪贴板',
+          confirmText: '关闭',
+          success: (res) => {
+            if (res.cancel) {
+              this.exportToClipboard(finalContent, records.length)
+            }
+          }
         })
         return
       }
       
       // 转发文件到聊天（需在点击手势中同步调用）
       wx.shareFileMessage({
-        filePath: filePath,
-        fileName: fileName,
+        filePath: fileInfo.filePath,
+        fileName: fileInfo.displayName,
         success: () => {
           console.log('CSV文件转发成功，数据行数:', csvRows.length - 1)
         },
         fail: (shareErr) => {
-          console.log('转发文件失败:', shareErr)
-          wx.showModal({
-            title: '导出提示',
-            content: `已生成包含 ${records.length} 天记录的 CSV 文件。\n请在真机上点击「转发文件」保存（可发到文件传输助手，再用电脑 Excel 打开）。\n如当前环境不支持转发，可改用「从剪贴板导出」。`,
-            showCancel: true,
-            cancelText: '改用剪贴板',
-            confirmText: '知道了',
-            success: (modalRes) => {
-              if (modalRes.cancel) {
-                this.exportToClipboard(finalContent, records.length)
-              }
+          console.log('转发文件失败，改用文档预览:', shareErr)
+          // shareFileMessage 不接受 writeFileSync 生成的用户文件，
+          // 降级到 openDocument，由微信预览页右上角菜单提供「转发/保存」
+          wx.openDocument({
+            filePath: fileInfo.filePath,
+            fileType: 'txt',
+            showMenu: true,
+            success: () => {
+              wx.showModal({
+                title: '文件已生成',
+                content: `已打开包含 ${records.length} 天记录的 CSV 文件。\n请点击预览页右上角「···」菜单，选择「转发」或「保存到手机」即可导出。`,
+                showCancel: false
+              })
+            },
+            fail: (openErr) => {
+              console.log('打开文档失败:', openErr)
+              const reason = (shareErr && (shareErr.errMsg || shareErr.message)) || '当前环境不支持文件转发'
+              wx.showModal({
+                title: '导出提示',
+                content: `已生成包含 ${records.length} 天记录的 CSV 文件，但当前环境无法转发。\n原因：${reason}\n建议在手机端操作；也可分段复制到剪贴板，导出全部数据。`,
+                showCancel: true,
+                cancelText: '分段复制',
+                confirmText: '关闭',
+                success: (modalRes) => {
+                  if (modalRes.cancel) {
+                    this.exportInChunks(finalContent)
+                  }
+                }
+              })
             }
           })
         }
@@ -220,6 +247,112 @@ Page({
         icon: 'error'
       })
     }
+  },
+
+  // 清理历次导出的 CSV 文件（平台不会自动回收本地用户文件）
+  // keepName 为本次导出文件名，跳过它以避免「先删后建」同一路径
+  cleanExportFiles(fs, root, keepName) {
+    try {
+      const files = fs.readdirSync(root)
+      files.forEach(name => {
+        if (name === keepName) return
+        if (!/^(clock-records.*\.csv|export\.csv|劳动时间记录.*\.csv)$/.test(name)) return
+        try {
+          fs.unlinkSync(`${root}/${name}`)
+        } catch (err) {
+          console.log('清理旧导出文件失败:', name, err)
+        }
+      })
+    } catch (err) {
+      console.log('读取用户目录失败:', err)
+    }
+  },
+
+  // 写入 CSV 文件：文件名带导出日期，写入前清理历史导出文件避免配额累积
+  writeCsvFile(content) {
+    const fs = wx.getFileSystemManager()
+    const root = wx.env.USER_DATA_PATH
+
+    // 确保用户目录可用
+    try {
+      fs.accessSync(root)
+    } catch (accessErr) {
+      try {
+        fs.mkdirSync(root, true)
+      } catch (mkdirErr) {
+        console.log('用户目录已存在或无需创建:', mkdirErr)
+      }
+    }
+
+    // 中文前缀便于识别来源，日期用连字符（不含 "/"，避免被当作路径分隔符）
+    const fileName = `劳动时间记录-${this.formatDate().replace(/\//g, '-')}.csv`
+    const filePath = `${root}/${fileName}`
+
+    // 先清掉历史导出文件，任何时刻只保留本次一份，配额不会累积
+    this.cleanExportFiles(fs, root, fileName)
+
+    try {
+      fs.writeFileSync(filePath, content, 'utf8')
+    } catch (err) {
+      // 可能因配额超限，彻底清理后再尝试一次
+      console.warn('首次写入失败，清理后重试:', err)
+      this.cleanExportFiles(fs, root, fileName)
+      fs.writeFileSync(filePath, content, 'utf8')
+    }
+
+    // fileName 必须与 filePath 的实际文件名一致，否则部分环境会报 invalid path
+    return { filePath, displayName: fileName }
+  },
+
+  // 分段复制：每段带表头，逐段粘贴后可分别保存，也可多次导入合并
+  exportInChunks(csvContent) {
+    const lines = csvContent.split('\n')
+    const header = lines[0].replace(/^\uFEFF/, '')
+    const CHUNK_LINES = 200
+    const chunks = []
+    for (let i = 1; i < lines.length; i += CHUNK_LINES) {
+      const body = lines.slice(i, i + CHUNK_LINES).join('\n')
+      if (body) {
+        // 每段都带 BOM，单独粘贴保存时 Excel 也能正确识别中文
+        chunks.push('\uFEFF' + header + '\n' + body)
+      }
+    }
+
+    if (chunks.length === 0) {
+      this.exportToClipboard(csvContent, 0)
+      return
+    }
+
+    this.copyChunk(chunks, 0)
+  },
+
+  copyChunk(chunks, index) {
+    wx.setClipboardData({
+      data: chunks[index],
+      success: () => {
+        const hasMore = index + 1 < chunks.length
+        wx.showModal({
+          title: `第 ${index + 1}/${chunks.length} 段已复制`,
+          content: hasMore
+            ? '请先粘贴到文本编辑器或表格软件保存，再点击「下一段」继续。'
+            : '已复制最后一段，全部数据导出完成。',
+          showCancel: hasMore,
+          cancelText: '结束',
+          confirmText: hasMore ? '下一段' : '完成',
+          success: (res) => {
+            if (hasMore && res.confirm) {
+              this.copyChunk(chunks, index + 1)
+            }
+          }
+        })
+      },
+      fail: () => {
+        wx.showToast({
+          title: '复制失败',
+          icon: 'none'
+        })
+      }
+    })
   },
 
   // 兜底：导出到剪贴板（适合数据量较小的场景）
@@ -369,9 +502,16 @@ Page({
       wx.setStorageSync('clockRecords', mergedRecords)
       this.loadRecords()
 
+      const skipped = this.importSkippedLines || 0
+      let content = `解析到 ${records.length} 天记录，合并后共 ${mergedRecords.length} 天`
+      if (skipped > 0) {
+        content += `\n${skipped} 行因格式无法识别未导入`
+      }
+      content += '\n本地已有日期不会被覆盖'
+
       wx.showModal({
         title: 'CSV导入完成',
-        content: `成功导入${records.length}条记录`,
+        content: content,
         showCancel: false
       })
 
@@ -382,6 +522,58 @@ Page({
         showCancel: false
       })
     }
+  },
+
+  // 表头别名归一：兼容历史版本或手工编辑过的 CSV 列名
+  normalizeCsvHeaders(headers) {
+    const alias = {
+      '日期': '日期', 'date': '日期',
+      '星期': '星期', '周': '星期',
+      '时段类型': '时段类型', '类型': '时段类型', '时段': '时段类型',
+      '上班时间': '上班时间', '开始时间': '上班时间', '上班': '上班时间',
+      '下班时间': '下班时间', '结束时间': '下班时间', '下班': '下班时间'
+    }
+    return headers.map(header => alias[header] || header)
+  },
+
+  // 兼容多种历史日期写法，统一输出 YYYY/MM/DD
+  normalizeCsvDate(dateStr) {
+    if (!dateStr) return null
+    const text = String(dateStr).trim()
+
+    // 2024年12月9日
+    let m = text.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日?$/)
+    if (m) return this.padCsvDate(m[1], m[2], m[3])
+
+    // 12月9日（无年份，沿用当前年）
+    m = text.match(/^(\d{1,2})月(\d{1,2})日?$/)
+    if (m) return this.padCsvDate(new Date().getFullYear(), m[1], m[2])
+
+    // 2024/12/9、2024-12-9、2024.12.9
+    m = text.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/)
+    if (m) return this.padCsvDate(m[1], m[2], m[3])
+
+    // 12/9、12-9（无年份，沿用当前年）
+    m = text.match(/^(\d{1,2})[\/\-](\d{1,2})$/)
+    if (m) return this.padCsvDate(new Date().getFullYear(), m[1], m[2])
+
+    return null
+  },
+
+  // 日期补零并做基本合法性校验
+  padCsvDate(year, month, day) {
+    const mo = String(month).padStart(2, '0')
+    const d = String(day).padStart(2, '0')
+    const nMonth = Number(mo)
+    const nDay = Number(d)
+    if (nMonth < 1 || nMonth > 12 || nDay < 1 || nDay > 31) return null
+    return `${year}/${mo}/${d}`
+  },
+
+  // 时段类型归一：未知写法保守视为主时段，避免误判成加班
+  normalizePeriodType(text) {
+    if (['加班时段', '加班', '加', 'overtime'].includes(text)) return 'overtime'
+    return 'main'
   },
 
   // 解析CSV数据
@@ -395,11 +587,10 @@ Page({
         throw new Error('CSV数据至少需要包含表头和一行数据')
       }
 
-      // 解析表头
-      const headers = this.parseCSVLine(lines[0])
-      const requiredHeaders = ['日期', '星期', '时段类型', '上班时间', '下班时间']
-      
-      // 检查必要的表头是否存在
+      // 解析表头（别名归一，最小必需集合）
+      const headers = this.normalizeCsvHeaders(this.parseCSVLine(lines[0]))
+      const requiredHeaders = ['日期', '上班时间']
+
       for (const header of requiredHeaders) {
         if (!headers.includes(header)) {
           throw new Error(`缺少必要的表头: ${header}`)
@@ -408,25 +599,24 @@ Page({
 
       // 解析数据行
       const dateMap = new Map() // 用于合并同一天的数据
-      
+      let skippedLines = 0
+
       for (let i = 1; i < lines.length; i++) {
         const line = lines[i].trim()
         if (!line) continue
-        
-        const values = this.parseCSVLine(line)
-        if (values.length !== headers.length) {
-          console.warn(`第${i + 1}行数据列数不匹配，跳过`)
-          continue
-        }
 
+        const values = this.parseCSVLine(line)
+        // 列数不一致时按位置对齐：缺失列视为空，多余列忽略，不再整行丢弃
         const rowData = {}
         headers.forEach((header, index) => {
-          rowData[header] = values[index] || ''
+          rowData[header] = values[index] !== undefined ? values[index] : ''
         })
 
-        // 验证必要字段
+        // 明确的「无记录」占位行属于合法内容，不计入跳过
+        if (rowData['时段类型'] === '无记录') continue
+
         if (!rowData['日期'] || !rowData['上班时间']) {
-          console.warn(`第${i + 1}行缺少必要数据，跳过`)
+          skippedLines++
           continue
         }
 
@@ -443,9 +633,12 @@ Page({
           } else {
             dateMap.set(date, internalRecord)
           }
+        } else {
+          skippedLines++
         }
       }
 
+      this.importSkippedLines = skippedLines
       return Array.from(dateMap.values())
       
     } catch (error) {
@@ -489,37 +682,14 @@ Page({
   // 将CSV行数据转换为内部记录格式
   convertCSVRowToRecord(rowData) {
     try {
-      // 解析日期（格式：月日）
-      const dateStr = rowData['日期']
-      if (!dateStr) return null
-      
-      // 转换为YYYY/MM/DD格式，支持带年份和不带年份的格式
-      let date
-      
-      if (dateStr.includes('年')) {
-        // 带年份的格式：2024年12月9日
-        const normalizedDate = dateStr.replace(/年|月/g, '/').replace(/日/, '')
-        date = normalizedDate
-      } else {
-        // 不带年份的格式：12月9日，使用当前年份
-        const currentYear = new Date().getFullYear()
-        const monthDay = dateStr.replace(/月|日/g, match => match === '月' ? '/' : '')
-        date = currentYear + '/' + monthDay
-      }
-      
-      // 统一补零为 YYYY/MM/DD，与 formatDate() 及页面查询使用的格式保持一致
-      const dateParts = date.split('/')
-      if (dateParts.length === 3) {
-        date = `${dateParts[0]}/${dateParts[1].padStart(2, '0')}/${dateParts[2].padStart(2, '0')}`
-      }
-      
-      // 解析时段类型
-      const periodTypeText = rowData['时段类型']
-      if (!periodTypeText || periodTypeText === '无记录') {
-        return null
-      }
-      
-      const periodType = periodTypeText === '主时段' ? 'main' : 'overtime'
+      // 解析日期：兼容多种历史写法，统一输出 YYYY/MM/DD
+      const date = this.normalizeCsvDate(rowData['日期'])
+      if (!date) return null
+
+      // 解析时段类型：缺失时默认主时段，未知写法保守视为主时段
+      const periodTypeText = rowData['时段类型'] || '主时段'
+      if (periodTypeText === '无记录') return null
+      const periodType = this.normalizePeriodType(periodTypeText)
       
       // 解析时间
       const clockIn = rowData['上班时间']

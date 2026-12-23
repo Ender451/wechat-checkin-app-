@@ -1,6 +1,29 @@
 
 <!--stats.wxml-->
 <view class="container">
+  <!-- 全局时间范围：统计卡片 / 折线图 / 热力图共同的数据口径 -->
+  <view class="range-section">
+    <view class="range-header">
+      <text class="range-label">时间范围</text>
+      <text class="range-text">{{rangeText}} · 共{{rangeDays}}天</text>
+    </view>
+    <view class="range-controls">
+      <picker mode="selector" range="{{rangeNames}}" value="{{rangeIndex}}" bindchange="onRangeChange">
+        <view class="range-picker">{{rangeLabel}} ▾</view>
+      </picker>
+      <block wx:if="{{rangeIsCustom}}">
+        <picker mode="date" value="{{rangeStart}}" bindchange="onRangeStartChange">
+          <view class="range-date-picker">{{rangeStart}}</view>
+        </picker>
+        <text class="range-sep">至</text>
+        <picker mode="date" value="{{rangeEnd}}" bindchange="onRangeEndChange">
+          <view class="range-date-picker">{{rangeEnd}}</view>
+        </picker>
+      </block>
+    </view>
+    <view class="range-hint">统计概览、趋势图与热力图均基于此范围联动</view>
+  </view>
+
   <view class="stats-cards">
     <view class="card">
       <view class="card-title">总打卡天数</view>
@@ -33,27 +56,35 @@
     </view>
   </view>
   
-  <view class="filter-section">
-    <view class="filter-label">时间筛选</view>
-    <view class="filter-row">
-      <view class="filter-select {{isRecent30Days || isAllTime ? '' : 'active'}}">
-        <picker mode="date" fields="month" value="{{selectedMonth}}" bindchange="onMonthChange">
-          <view class="select-btn">{{selectedMonth || '选择月份'}}</view>
-        </picker>
-      </view>
-      <button class="filter-btn {{isAllTime ? 'active' : ''}}" bindtap="resetToAllTime">
-        <text>全部时间</text>
-      </button>
-      <button class="filter-btn {{isRecent30Days ? 'active' : ''}}" bindtap="resetToRecentDays">
-        <text>最近30天</text>
-      </button>
-    </view>
-  </view>
-  
   <view class="chart-section">
-    <view class="chart-title">{{chartTitle}}</view>
+    <view class="chart-title">{{trendTitle}}</view>
     <view wx:if="{{chartData}}">
-      <canvas canvas-id="timeChart" class="chart-canvas"></canvas>
+      <canvas type="2d" id="timeChart" class="chart-canvas"></canvas>
+
+      <!-- 局部放大窗口（全局范围点数较多时出现） -->
+      <view class="chart-window" wx:if="{{chartWindowEnabled}}">
+        <view class="window-caption">局部放大</view>
+        <view class="window-info">
+          <text class="window-range">{{chartWindowRange}}</text>
+          <picker mode="selector" range="{{chartWindowSizeNames}}" value="{{chartWindowSizeIndex}}" bindchange="onChartWindowSizeChange">
+            <view class="window-size-picker">{{chartWindowSizeLabel}} ▾</view>
+          </picker>
+        </view>
+        <view class="window-track" bindtouchstart="onWindowTrackTouchStart">
+          <view class="window-thumb" style="left: {{windowLeftPercent}}%; width: {{windowWidthPercent}}%;"
+                catchtouchstart="onWindowTouchStart" catchtouchmove="onWindowTouchMove"
+                catchtouchend="onWindowTouchEnd" catchtouchcancel="onWindowTouchEnd" catchtap="noop">
+            <view class="thumb-handle left"></view>
+            <view class="thumb-handle right"></view>
+          </view>
+        </view>
+        <view class="window-tips">
+          <text>最早</text>
+          <text>全范围 {{chartWindowTotal}} 天 · 拖动蓝色区块查看</text>
+          <text>最近</text>
+        </view>
+      </view>
+
       <view class="chart-legend">
         <view class="legend-item">
           <view class="legend-color" style="background-color: #1aad19;"></view>
@@ -72,12 +103,142 @@
           <text>加班时长</text>
         </view>
       </view>
-      <view class="chart-note" wx:if="{{isAllTime && records.length > 90}}">
-        <text>📊 数据点过多，图表已采样显示。统计数据基于全部数据。</text>
+      <view class="chart-note" wx:if="{{chartWindowEnabled || chartSmoothed}}">
+        <text wx:if="{{chartWindowEnabled}}">📊 拖动蓝色区块在当前范围内局部放大；统计数据基于整个范围。</text>
+        <text wx:if="{{chartSmoothed}}">✨ 大区间已按 {{chartSmoothInfo}} 聚合为平滑趋势曲线，全部数据均参与计算。</text>
       </view>
     </view>
     <view wx:else class="no-chart-tip">
       <text>📅 请选择时间范围以查看趋势图表</text>
+    </view>
+  </view>
+
+  <!-- 工作时间热力图 -->
+  <view class="heatmap-section" wx:if="{{heatmap}}">
+    <view class="heatmap-lock-row">
+      <text class="heatmap-lock-label">热力图独立范围</text>
+      <switch checked="{{heatmapLocked}}" bindchange="onHeatmapLockChange" color="#007aff" />
+    </view>
+    <view class="heatmap-header">
+      <block wx:if="{{heatmapLocked}}">
+        <view class="year-arrow" bindtap="prevHeatmap">‹</view>
+      </block>
+      <view class="heatmap-title">{{heatmap.title}}</view>
+      <block wx:if="{{heatmapLocked}}">
+        <view class="year-arrow {{heatmap.canNext ? '' : 'disabled'}}" bindtap="nextHeatmap">›</view>
+      </block>
+    </view>
+    <view class="heatmap-subtitle">{{heatmap.subtitle}}</view>
+
+    <view class="heatmap-filters" wx:if="{{heatmapLocked}}">
+      <picker mode="selector" range="{{heatmapRangeNames}}" value="{{heatmapRangeIndex}}" bindchange="onHeatmapRangeChange">
+        <view class="heatmap-range-picker">{{heatmapRangeLabel}} ▾</view>
+      </picker>
+      <block wx:if="{{heatmapIsCustom}}">
+        <picker mode="date" value="{{heatmapCustomStart}}" bindchange="onHeatmapStartChange">
+          <view class="heatmap-date-picker">{{heatmapCustomStart}}</view>
+        </picker>
+        <text class="date-sep">至</text>
+        <picker mode="date" value="{{heatmapCustomEnd}}" bindchange="onHeatmapEndChange">
+          <view class="heatmap-date-picker">{{heatmapCustomEnd}}</view>
+        </picker>
+      </block>
+    </view>
+    <view class="heatmap-follow-tip" wx:else>与顶部时间范围联动，开启上方开关可单独设置</view>
+
+    <view class="heatmap-summary">
+      <view class="summary-box">
+        <text class="summary-box-label">打卡天数</text>
+        <text class="summary-box-value">{{heatmap.summary.days}}天</text>
+      </view>
+      <view class="summary-box">
+        <text class="summary-box-label">范围总工时</text>
+        <text class="summary-box-value">{{heatmap.summary.totalHours}}</text>
+      </view>
+      <view class="summary-box">
+        <text class="summary-box-label">日均工时</text>
+        <text class="summary-box-value">{{heatmap.summary.avgHours}}</text>
+      </view>
+      <view class="summary-box">
+        <text class="summary-box-label">超长工作日</text>
+        <text class="summary-box-value">{{heatmap.summary.overloadDays}}天</text>
+      </view>
+    </view>
+
+    <view class="heatmap-body">
+      <view class="heatmap-weekdays">
+        <text class="month-col"></text>
+        <text class="weekday-cell" wx:for="{{heatmap.weekdays}}" wx:key="index">{{item}}</text>
+      </view>
+      <view class="heatmap-weeks">
+        <view class="heatmap-week" wx:for="{{heatmap.weeks}}" wx:for-item="week" wx:key="index">
+          <text class="month-label">{{week.monthLabel}}</text>
+          <view class="heat-cell level-{{cell.level}} {{cell.isEmpty ? 'empty' : ''}} {{cell.isToday ? 'today' : ''}}"
+                wx:for="{{week.cells}}" wx:for-item="cell" wx:key="index"
+                data-date="{{cell.date}}" bindtap="onHeatCellTap"></view>
+        </view>
+      </view>
+    </view>
+
+    <view class="heatmap-legend">
+      <text class="legend-text">少</text>
+      <view class="legend-cell level-{{item}}" wx:for="{{heatmap.legend}}" wx:key="index"></view>
+      <text class="legend-text">多</text>
+    </view>
+    <view class="heatmap-note">
+      <text>色阶按范围内实际工时分布自动分级（{{heatmap.summary.levelCount}} 档）</text>
+      <text>最短 {{heatmap.summary.minHours}} / 中位 {{heatmap.summary.medianHours}} / 最长 {{heatmap.summary.maxHours}}</text>
+      <text wx:if="{{heatmap.summary.overloadHours}}">红色为显著超长工作日（≥ {{heatmap.summary.overloadHours}}）</text>
+      <text>范围内最长：{{heatmap.summary.maxDate}} {{heatmap.summary.maxHours}} · 点击格子看详情</text>
+    </view>
+  </view>
+
+  <!-- 当日详情弹层 -->
+  <view class="detail-mask" wx:if="{{dayDetail.show}}" bindtap="closeDayDetail" catchtouchmove="noop">
+    <view class="detail-panel" catchtap="noop">
+      <view class="detail-header">
+        <view class="detail-heading">
+          <text class="detail-title">{{dayDetail.dateText}}</text>
+          <text class="detail-week">{{dayDetail.weekText}}</text>
+        </view>
+        <view class="detail-close" bindtap="closeDayDetail">×</view>
+      </view>
+      <view class="detail-sub">{{dayDetail.fullDate}}</view>
+
+      <block wx:if="{{dayDetail.hasData}}">
+        <view class="detail-table">
+          <view class="detail-tr detail-th">
+            <text class="col-index">#</text>
+            <text class="col-type">时段</text>
+            <text class="col-time">起止时间</text>
+            <text class="col-duration">时长</text>
+          </view>
+          <view class="detail-tr" wx:for="{{dayDetail.periods}}" wx:key="index">
+            <text class="col-index">{{item.indexText}}</text>
+            <view class="col-type">
+              <text class="type-tag {{item.typeClass}}">{{item.typeText}}</text>
+            </view>
+            <text class="col-time">{{item.timeRange}}</text>
+            <text class="col-duration">{{item.duration}}</text>
+          </view>
+        </view>
+
+        <view class="detail-summary">
+          <view class="detail-stat">
+            <text class="stat-label">合计工作</text>
+            <text class="stat-value total">{{dayDetail.totalText}}</text>
+          </view>
+          <view class="detail-stat">
+            <text class="stat-label">主工作</text>
+            <text class="stat-value">{{dayDetail.mainText}}</text>
+          </view>
+          <view class="detail-stat" wx:if="{{dayDetail.hasOvertime}}">
+            <text class="stat-label">加班</text>
+            <text class="stat-value overtime">{{dayDetail.overtimeText}}</text>
+          </view>
+        </view>
+      </block>
+      <view class="detail-empty" wx:else>当日暂无打卡记录</view>
     </view>
   </view>
 </view>
